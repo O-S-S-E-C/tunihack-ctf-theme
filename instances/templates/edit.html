@@ -1,0 +1,82 @@
+{% extends "admin/base.html" %}
+
+{% block stylesheets %}
+<style>
+  .ctfi-spec { font-family: "JetBrains Mono", SFMono-Regular, Consolas, monospace; font-size: 13px; line-height: 1.55; min-height: 520px; tab-size: 2; }
+  .ctfi-help code { white-space: nowrap; }
+  .ctfi-help dt { font-weight: 600; margin-top: .6rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="jumbotron">
+  <div class="container">
+    <h1>{{ chal.name }}</h1>
+    <p class="text-muted mb-0">
+      Instance for this challenge &middot;
+      {% if not cfg %}not set up yet{% elif cfg.enabled %}<span class="badge badge-success">enabled</span>{% else %}<span class="badge badge-secondary">disabled</span>{% endif %}
+      &middot; <a href="{{ url_for('instances.admin_index') }}">back to Instances</a>
+    </p>
+  </div>
+</div>
+
+<div class="container">
+  {% for e in errors %}<div class="alert alert-danger"><i class="fas fa-times-circle"></i> {{ e }}</div>{% endfor %}
+  {% if saved %}<div class="alert alert-success"><i class="fas fa-check-circle"></i> {{ saved }}</div>{% endif %}
+  {% for w in warnings %}<div class="alert alert-warning"><i class="fas fa-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
+
+  <div class="row">
+    <div class="col-lg-8">
+      <form method="POST">
+        <input type="hidden" name="nonce" value="{{ Session.nonce }}">
+        <input type="hidden" name="action" value="save">
+        <label for="spec"><strong>Spec</strong> <small class="text-muted">(compose-like YAML, one team's instance)</small></label>
+        <textarea class="form-control ctfi-spec" id="spec" name="spec" spellcheck="false">{{ text }}</textarea>
+        <button class="btn btn-primary mt-3" type="submit"><i class="fas fa-save"></i> Save</button>
+      </form>
+
+      {% if cfg %}
+      <div class="mt-4 d-flex" style="gap:.5rem">
+        <form method="POST">
+          <input type="hidden" name="nonce" value="{{ Session.nonce }}">
+          <input type="hidden" name="action" value="{{ 'disable' if cfg.enabled else 'enable' }}">
+          <button class="btn btn-outline-secondary" type="submit">{{ 'Disable' if cfg.enabled else 'Enable' }}</button>
+        </form>
+        <form method="POST" onsubmit="return confirm('Remove the instance from this challenge? Running instances keep running until they expire.');">
+          <input type="hidden" name="nonce" value="{{ Session.nonce }}">
+          <input type="hidden" name="action" value="delete">
+          <button class="btn btn-outline-danger" type="submit">Remove instance</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="col-lg-4 ctfi-help">
+      <h5>How it works</h5>
+      <p class="small text-muted">Each team that clicks <em>Launch instance</em> gets its own copy of these
+        services on a private network. Services reach each other by name (e.g. <code>db</code>).
+        Every <code>expose</code> port gets a random public port in
+        <code>{{ conf.port_lo }}-{{ conf.port_hi }}</code> on <code>{{ conf.host }}</code>.</p>
+
+      <h6>Placeholders</h6>
+      <dl class="small">
+        <dt><code>{{ '{{flag}}' }}</code></dt><dd>this challenge's static flag in CTFd</dd>
+        <dt><code>{{ '{{secret}}' }}</code></dt><dd>random value, same in every service of one instance (passwords)</dd>
+        <dt><code>{{ '{{host}}' }}</code></dt><dd>hostname players use</dd>
+        <dt><code>{{ '{{port:web:80}}' }}</code></dt><dd>public port given to service <code>web</code>, port 80</dd>
+      </dl>
+
+      <h6>Service keys</h6>
+      <dl class="small">
+        <dt><code>image</code></dt><dd>required; must exist on the instance host</dd>
+        <dt><code>expose</code></dt><dd><code>["80/http"]</code> shows a link, <code>["3306/tcp"]</code> shows host:port</dd>
+        <dt><code>environment</code>, <code>command</code></dt><dd>like docker compose</dd>
+        <dt><code>mem</code>, <code>cpus</code>, <code>pids</code></dt><dd>limits (default 256m, 0.5, 256)</dd>
+        <dt><code>ready_log</code></dt><dd>text in the logs that means "ready"</dd>
+      </dl>
+      <p class="small text-muted">Top level: optional <code>ttl_minutes</code> to override the global lifetime
+        ({{ conf.ttl_minutes }} min). Volumes, privileged mode and host networking are not allowed.</p>
+    </div>
+  </div>
+</div>
+{% endblock %}

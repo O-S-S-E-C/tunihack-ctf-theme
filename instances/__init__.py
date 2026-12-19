@@ -1,58 +1,61 @@
 """
-instances: per-team challenge instances on a remote Docker host.
+instances: per-team challenge instances on a remote Docker host, for ANY challenge.
 
-Step 3c: start / status / stop for the current team + the panel in the
-challenge window (assets/instances.js, assets/instances.css).
+Admins attach an instance to a challenge in  Admin > Instances  by pasting a
+compose-like YAML spec (see spec.py). Players then get a "Launch instance"
+panel in that challenge's window (assets/instances.js / instances.css).
 
-The Docker connection comes entirely from the CTFd container's environment
-(set by infra-ctfd cloud-init):
-    DOCKER_HOST=tcp://<challenge vm>:2376
-    DOCKER_TLS_VERIFY=1
-    DOCKER_CERT_PATH=/opt/docker-client   (ca.pem, cert.pem, key.pem)
+Nothing challenge-specific lives in this code:
+  - per-challenge spec      -> CTFd database (table instance_configs)
+  - global settings         -> CTFd config (instances_* keys), editable in the admin page
+  - the flag                -> the challenge's static flag in CTFd ({{flag}} in the spec)
+  - Docker connection       -> DOCKER_HOST / DOCKER_TLS_VERIFY / DOCKER_CERT_PATH env
+                               (set by infra-ctfd cloud-init)
 
-State lives only in Docker labels on the containers (no CTFd table):
-    ctfi.account  team id (teams mode) or user id (users mode)
-    ctfi.chal     CTFd challenge id
-    ctfi.role     web | db
-    ctfi.webport / ctfi.dbport / ctfi.exp (unix time)
-
-This repo is public: never put a flag or a secret in this file. The flag is
-read from the challenge's static flag in CTFd's database.
+This repo is public: never put a flag or a secret in these files.
 """
 import os
-import random
-import secrets
 import threading
 import time
 from urllib.parse import urlparse
 
 import docker
-from flask import Blueprint, jsonify
+from flask import Blueprint, abort, jsonify, redirect, render_template_string, request, url_for
 
-from CTFd.models import Challenges, Flags
-from CTFd.plugins import (register_plugin_assets_directory, register_plugin_script,
-                          register_plugin_stylesheet)
+from CTFd.models import Challenges, Flags, db
+from CTFd.plugins import (register_admin_plugin_menu_bar, register_plugin_assets_directory,
+                          register_plugin_script, register_plugin_stylesheet)
+from CTFd.utils import get_config, set_config
 from CTFd.utils.decorators import admins_only, authed_only, ratelimit
-from CTFd.utils.modes import TEAMS_MODE
-from CTFd.utils import get_config
+from CTFd.utils.modes import TEAMS_MODE, get_model
 from CTFd.utils.user import get_current_team, get_current_user, is_admin
 
-# ---------------------------------------------------------------- settings
-# Hostname players use = the Docker host from DOCKER_HOST.
-PUBLIC_HOST = urlparse(os.getenv("DOCKER_HOST", "tcp://localhost:2376")).hostname
-PORT_LO, PORT_HI = 31000, 31199   # must match the challenge VM's NSG rule
-MAX_INSTANCES = 4                 # whole VM; ~700 MB RAM per instance
-TTL_SECONDS = 60 * 60
+from . import docker_ops as ops
+from . import spec as specmod
+from .models import InstanceConfig
 
-# One hard-coded challenge for now (step 3b). Same settings as spawner/app.py.
-# Only CTFd challenges with this exact name (case-insensitive) can start it.
-CHALLENGE_NAME = "mlowel ll lekher"
-WEB_IMAGE = "wil-chall:latest"
-DB_IMAGE = "mariadb:10.11"
-
-LABEL = "ctfi"
+HERE = os.path.dirname(os.path.abspath(__file__))
+NO_TEAM = "Join or create a team first."
+REAPER_SECONDS = 60
 _lock = threading.Lock()   # one start/stop at a time (CTFd runs WORKERS=1)
 bp = Blueprint("instances", __name__)
+
+
+# ---------------------------------------------------------------- settings
+DEFAULTS = {"port_lo": 31000, "port_hi": 31199, "max": 4, "ttl_minutes": 60}
+
+
+def settings():
+    """Global settings from CTFd config, with defaults. Edited in Admin > Instances."""
+    def num(key):
+        try:
+            return int(get_config(f"instances_{key}") or DEFAULTS[key])
+        except (TypeError, ValueError):
+            return DEFAULTS[key]
+    host = (get_config("instances_public_host")
+            or urlparse(os.getenv("DOCKER_HOST", "")).hostname or "localhost")
+    return {"host": host, "port_lo": num("port_lo"), "port_hi": num("port_hi"),
+            "max": num("max"), "ttl_minutes": num("ttl_minutes")}
 
 
 def docker_client():
@@ -70,55 +73,19 @@ def current_account_id():
     return get_current_user().id
 
 
-def instance_challenge(chal_id):
-    """The challenge if it may start an instance, else None."""
+def challenge_config(chal_id):
+    """(challenge, parsed spec) if players may start an instance for it, else (None, None)."""
+    cfg = InstanceConfig.query.filter_by(challenge_id=chal_id, enabled=True).first()
+    if cfg is None:
+        return None, None
     chal = Challenges.query.filter_by(id=chal_id).first()
     if chal is None or (chal.state != "visible" and not is_admin()):
-        return None
-    if chal.name.strip().lower() != CHALLENGE_NAME:
-        return None
-    return chal
+        return None, None
+    return chal, specmod.parse(cfg.spec)   # SpecError if someone broke the stored spec
 
 
-def instance_name(chal_id, account_id):
-    return f"ctfi-c{chal_id}-a{account_id}"
-
-
-def web_containers(client, **filters):
-    labels = [f"{LABEL}.role=web"] + [f"{LABEL}.{k}={v}" for k, v in filters.items()]
-    return client.containers.list(all=True, filters={"label": labels})
-
-
-def destroy(client, chal_id, account_id):
-    """Remove one instance's containers + network. Safe to call twice.
-    Matches on labels (exact), never on names: docker name filters are partial,
-    so "ctfi-c1-a1" would also match team 10's "ctfi-c1-a10"."""
-    labels = [f"{LABEL}.chal={chal_id}", f"{LABEL}.account={account_id}"]
-    for c in client.containers.list(all=True, filters={"label": labels}):
-        try:
-            c.remove(force=True, v=True)
-        except docker.errors.NotFound:
-            pass
-    for n in client.networks.list(filters={"label": labels}):
-        try:
-            n.remove()
-        except docker.errors.NotFound:
-            pass
-
-
-def reap_expired(client):
-    now = time.time()
-    for c in web_containers(client):
-        if int(c.labels.get(f"{LABEL}.exp", 0)) < now:
-            destroy(client, c.labels[f"{LABEL}.chal"], c.labels[f"{LABEL}.account"])
-
-
-def used_ports(client):
-    used = set()
-    for c in web_containers(client):
-        used.add(int(c.labels[f"{LABEL}.webport"]))
-        used.add(int(c.labels[f"{LABEL}.dbport"]))
-    return used
+def ttl_seconds(spec):
+    return 60 * (spec.get("ttl_minutes") or settings()["ttl_minutes"])
 
 
 def challenge_flag(chal_id):
@@ -126,107 +93,28 @@ def challenge_flag(chal_id):
     return flag.content if flag else None
 
 
-def describe(client, chal_id, account_id):
-    found = web_containers(client, chal=chal_id, account=account_id)
-    if not found:
-        return {"state": "none", "ttl": TTL_SECONDS}
-    web = found[0]
-    labels = web.labels
-    try:
-        ready = b"starting apache" in web.logs(tail=50)
-    except docker.errors.APIError:
-        ready = False
-    return {
-        "state": "ready" if ready else "starting",
-        "web": f"http://{PUBLIC_HOST}:{labels[f'{LABEL}.webport']}",
-        "db": f"{PUBLIC_HOST}:{labels[f'{LABEL}.dbport']}",
-        "seconds_left": max(0, int(labels[f"{LABEL}.exp"]) - int(time.time())),
-        "ttl": TTL_SECONDS,
-    }
-
-
-def spawn(client, chal_id, account_id, flag):
-    name = instance_name(chal_id, account_id)
-    db_pass = secrets.token_hex(12)
-    exp = int(time.time()) + TTL_SECONDS
-    free = [p for p in range(PORT_LO, PORT_HI + 1) if p not in used_ports(client)]
-    if len(free) < 2:
-        raise RuntimeError("no free ports")
-    webport, dbport = random.sample(free, 2)
-    base = {f"{LABEL}.chal": str(chal_id), f"{LABEL}.account": str(account_id)}
-
-    try:
-        client.networks.create(name, driver="bridge", labels=base)
-        client.containers.run(
-            DB_IMAGE,
-            name=f"{name}-db",
-            command=["--innodb_buffer_pool_size=32M", "--performance_schema=OFF",
-                     "--max_connections=30"],
-            environment={"MYSQL_RANDOM_ROOT_PASSWORD": "yes", "MYSQL_DATABASE": "wordpress",
-                         "MYSQL_USER": "wp_user", "MYSQL_PASSWORD": db_pass},
-            ports={"3306/tcp": dbport},
-            network=name,
-            labels={**base, f"{LABEL}.role": "db"},
-            mem_limit="256m", memswap_limit="256m", nano_cpus=int(0.5e9), pids_limit=256,
-            detach=True,
-        )
-        client.containers.run(
-            WEB_IMAGE,
-            name=f"{name}-web",
-            # the web container reaches the db by its container name (docker DNS)
-            environment={"WORDPRESS_DB_HOST": f"{name}-db", "WORDPRESS_DB_NAME": "wordpress",
-                         "WORDPRESS_DB_USER": "wp_user", "WORDPRESS_DB_PASSWORD": db_pass,
-                         "SITE_URL": f"http://{PUBLIC_HOST}:{webport}", "FLAG": flag},
-            ports={"80/tcp": webport},
-            network=name,
-            labels={**base, f"{LABEL}.role": "web", f"{LABEL}.webport": str(webport),
-                    f"{LABEL}.dbport": str(dbport), f"{LABEL}.exp": str(exp)},
-            mem_limit="448m", memswap_limit="448m", nano_cpus=int(0.75e9), pids_limit=256,
-            detach=True,
-        )
-    except Exception:
-        destroy(client, chal_id, account_id)   # never leave half an instance behind
-        raise
-
-
 def error(msg, code):
     return jsonify(ok=False, error=msg), code
 
 
-# ---------------------------------------------------------------- routes
-@bp.route("/plugins/instances/ping")
-@admins_only
-def ping():
-    """Admin-only: prove CTFd can reach and control the challenge VM's Docker."""
-    try:
-        client = docker_client()
-        version = client.version()
-        images = sorted(tag for image in client.images.list() for tag in image.tags)
-        running = [c.name for c in web_containers(client)]
-        return jsonify(ok=True, docker_host=os.getenv("DOCKER_HOST"),
-                       docker_version=version.get("Version"), images=images,
-                       instances=running)
-    except Exception as e:  # shown to admins only
-        return jsonify(ok=False, docker_host=os.getenv("DOCKER_HOST"),
-                       error=f"{type(e).__name__}: {e}"), 502
-
-
-NO_TEAM = "Join or create a team first."
-
-
+# ---------------------------------------------------------------- player API
 @bp.route("/plugins/instances/<int:chal_id>", methods=["GET"])
 @authed_only
 def status(chal_id):
-    # enabled=false: this challenge has no instance, the panel stays hidden
-    if instance_challenge(chal_id) is None:
-        return jsonify(ok=True, enabled=False)
+    try:
+        chal, spec = challenge_config(chal_id)
+    except specmod.SpecError:
+        return error("This instance is misconfigured, tell an admin.", 500)
+    if chal is None:
+        return jsonify(ok=True, enabled=False)   # no panel for this challenge
     account_id = current_account_id()
     if account_id is None:
         return jsonify(ok=True, enabled=True, state="noteam", error=NO_TEAM)
     try:
         client = docker_client()
-        reap_expired(client)
-        return jsonify(ok=True, enabled=True, **describe(client, chal_id, account_id))
+        ops.reap_expired(client)
+        info = ops.describe(client, chal_id, account_id, settings()["host"])
+        return jsonify(ok=True, enabled=True, ttl=ttl_seconds(spec), **info)
     except docker.errors.DockerException:
         return error("Instance service unavailable, tell an admin.", 503)
 
@@ -235,25 +123,34 @@ def status(chal_id):
 @authed_only
 @ratelimit(method="POST", limit=10, interval=60)
 def start(chal_id):
-    if instance_challenge(chal_id) is None:
+    try:
+        chal, spec = challenge_config(chal_id)
+    except specmod.SpecError:
+        return error("This instance is misconfigured, tell an admin.", 500)
+    if chal is None:
         return error("This challenge has no instance.", 404)
-    flag = challenge_flag(chal_id)
-    if flag is None:
-        return error("Challenge has no static flag configured, tell an admin.", 500)
     account_id = current_account_id()
     if account_id is None:
         return error(NO_TEAM, 403)
+    flag = challenge_flag(chal_id)
+    if flag is None and specmod.uses_flag(spec):
+        return error("Challenge has no static flag configured, tell an admin.", 500)
 
+    conf = settings()
     with _lock:
         try:
             client = docker_client()
-            reap_expired(client)
-            if web_containers(client, chal=chal_id, account=account_id):
-                return jsonify(ok=True, **describe(client, chal_id, account_id))
-            if len(web_containers(client)) >= MAX_INSTANCES:
-                return error("All instance slots are in use, try again in a few minutes.", 429)
-            spawn(client, chal_id, account_id, flag)
-            return jsonify(ok=True, **describe(client, chal_id, account_id))
+            ops.reap_expired(client)
+            if not ops.instance_containers(client, chal_id, account_id):
+                if len(ops.all_instances(client)) >= conf["max"]:
+                    return error("All instance slots are in use, try again in a few minutes.", 429)
+                ops.spawn(client, chal_id, account_id, spec, flag=flag, host=conf["host"],
+                          port_lo=conf["port_lo"], port_hi=conf["port_hi"],
+                          ttl_seconds=ttl_seconds(spec))
+            info = ops.describe(client, chal_id, account_id, conf["host"])
+            return jsonify(ok=True, enabled=True, ttl=ttl_seconds(spec), **info)
+        except docker.errors.ImageNotFound:
+            return error("A challenge image is missing on the instance host, tell an admin.", 503)
         except docker.errors.DockerException:
             return error("Could not start the instance, tell an admin.", 503)
         except RuntimeError as e:
@@ -268,15 +165,164 @@ def stop(chal_id):
         return error(NO_TEAM, 403)
     with _lock:
         try:
-            destroy(docker_client(), chal_id, account_id)
+            ops.destroy(docker_client(), chal_id, account_id)
         except docker.errors.DockerException:
             return error("Instance service unavailable, tell an admin.", 503)
-    return jsonify(ok=True, state="none")
+    return jsonify(ok=True, enabled=True, state="none")
+
+
+# ---------------------------------------------------------------- admin
+def _template(name):
+    with open(os.path.join(HERE, "templates", name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _docker_overview():
+    """(ok, version_or_error, images, instances) for the admin page."""
+    try:
+        client = docker_client()
+        version = client.version().get("Version")
+        images = sorted(t for i in client.images.list() for t in i.tags)
+        return True, version, images, ops.all_instances(client)
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}", [], {}
+
+
+def _account_name(account_id):
+    acc = get_model().query.filter_by(id=account_id).first()
+    return acc.name if acc else f"#{account_id}"
+
+
+def admin_redirect(msg):
+    return redirect(url_for("instances.admin_index", msg=msg))
+
+
+@bp.route("/admin/instances", methods=["GET"])
+@admins_only
+def admin_index():
+    ok, version, images, running = _docker_overview()
+    configs = {c.challenge_id: c for c in InstanceConfig.query.all()}
+    challenges = Challenges.query.order_by(Challenges.category, Challenges.name).all()
+    names = {c.id: c.name for c in challenges}
+    now = int(time.time())
+    rows = []
+    for (chal_id, account_id), containers in sorted(running.items()):
+        exp = min(int(c.labels.get("ctfi.exp", 0)) for c in containers)
+        rows.append({
+            "chal_id": chal_id, "account_id": account_id,
+            "challenge": names.get(chal_id, f"#{chal_id}"), "account": _account_name(account_id),
+            "services": sorted(f"{c.labels.get('ctfi.service')} ({c.status})" for c in containers),
+            "minutes_left": max(0, (exp - now) // 60),
+        })
+    return render_template_string(
+        _template("admin.html"), ok=ok, version=version, images=images,
+        challenges=challenges, configs=configs, running=rows, conf=settings(),
+        docker_host=os.getenv("DOCKER_HOST", "(not set)"), message=request.args.get("msg"))
+
+
+@bp.route("/admin/instances/settings", methods=["POST"])
+@admins_only
+def admin_settings():
+    try:
+        port_lo, port_hi = int(request.form["port_lo"]), int(request.form["port_hi"])
+        mx, ttl = int(request.form["max"]), int(request.form["ttl_minutes"])
+    except (KeyError, ValueError):
+        abort(400)
+    if not (1024 <= port_lo <= port_hi <= 65535 and 1 <= mx <= 500 and 1 <= ttl <= 1440):
+        abort(400)
+    set_config("instances_public_host", request.form.get("public_host", "").strip())
+    set_config("instances_port_lo", port_lo)
+    set_config("instances_port_hi", port_hi)
+    set_config("instances_max", mx)
+    set_config("instances_ttl_minutes", ttl)
+    return admin_redirect("Settings saved.")
+
+
+@bp.route("/admin/instances/stop/<int:chal_id>/<int:account_id>", methods=["POST"])
+@admins_only
+def admin_stop(chal_id, account_id):
+    with _lock:
+        ops.destroy(docker_client(), chal_id, account_id)
+    return admin_redirect("Instance stopped.")
+
+
+@bp.route("/admin/instances/<int:chal_id>", methods=["GET", "POST"])
+@admins_only
+def admin_edit(chal_id):
+    chal = Challenges.query.filter_by(id=chal_id).first_or_404()
+    cfg = InstanceConfig.query.filter_by(challenge_id=chal_id).first()
+    text = cfg.spec if cfg else specmod.EXAMPLE
+    errors, warnings, saved = [], [], None
+
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "delete" and cfg:
+            db.session.delete(cfg)
+            db.session.commit()
+            return admin_redirect(f"Instance removed from '{chal.name}'.")
+        if action in ("enable", "disable") and cfg:
+            cfg.enabled = action == "enable"
+            db.session.commit()
+            return admin_redirect(f"Instance {action}d for '{chal.name}'.")
+        if action == "save":
+            text = request.form.get("spec", "")
+            try:
+                spec = specmod.parse(text)
+            except specmod.SpecError as e:
+                errors.append(str(e))
+            else:
+                if cfg is None:
+                    cfg = InstanceConfig(challenge_id=chal_id, spec=text, enabled=True)
+                    db.session.add(cfg)
+                else:
+                    cfg.spec = text
+                db.session.commit()
+                saved = ("Saved. Players can now launch this instance." if cfg.enabled
+                         else "Saved (instance is disabled).")
+                warnings += _spec_warnings(chal_id, spec)
+
+    return render_template_string(
+        _template("edit.html"), chal=chal, cfg=cfg, text=text, errors=errors,
+        warnings=warnings, saved=saved, conf=settings())
+
+
+def _spec_warnings(chal_id, spec):
+    out = []
+    if specmod.uses_flag(spec) and challenge_flag(chal_id) is None:
+        out.append("The spec uses {{flag}} but this challenge has no static flag yet.")
+    try:
+        client = docker_client()
+        for name, s in spec["services"].items():
+            try:
+                client.images.get(s["image"])
+            except docker.errors.ImageNotFound:
+                out.append(f"Image '{s['image']}' (service '{name}') is not on the instance host: "
+                           f"build or pull it there before players launch.")
+    except docker.errors.DockerException:
+        out.append("Could not reach the instance host to check the images.")
+    return out
+
+
+# ---------------------------------------------------------------- cleanup
+def _reaper():
+    """Delete expired instances every minute, even if nobody opens a challenge."""
+    while True:
+        time.sleep(REAPER_SECONDS)
+        try:
+            ops.reap_expired(docker_client())
+        except Exception:
+            pass   # host down: try again next minute
 
 
 def load(app):
+    with app.app_context():
+        # create only this plugin's table, if missing
+        InstanceConfig.__table__.create(bind=db.engine, checkfirst=True)
     app.register_blueprint(bp)
-    # panel in the challenge window (loaded on every user page via {{ Plugins.* }})
+    register_admin_plugin_menu_bar(title="Instances", route="/admin/instances")
+    # player panel, loaded on every user page via {{ Plugins.scripts/styles }}
     register_plugin_assets_directory(app, base_path="/plugins/instances/assets/")
     register_plugin_script("/plugins/instances/assets/instances.js")
     register_plugin_stylesheet("/plugins/instances/assets/instances.css")
+    if not app.config.get("TESTING"):
+        threading.Thread(target=_reaper, name="instances-reaper", daemon=True).start()

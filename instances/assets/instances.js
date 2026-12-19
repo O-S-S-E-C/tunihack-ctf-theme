@@ -77,6 +77,29 @@
     }
   }
 
+  // one row per exposed port: http -> link + open, tcp -> host:port; both copyable
+  function endpointRows(list) {
+    var perService = {};
+    list.forEach(function (e) { perService[e.service] = (perService[e.service] || 0) + 1; });
+    return list.map(function (e) {
+      var label = perService[e.service] > 1 ? e.service + ":" + e.port : e.service;
+      var copy = '<button type="button" class="ctfi-icon" data-act="copy" data-value="' + esc(e.address) +
+        '" title="Copy"><i class="far fa-copy" aria-hidden="true"></i><span class="sr-only">Copy</span></button>';
+      if (e.kind === "http") {
+        return '<div class="ctfi-ep"><span class="ctfi-ep-label">' + esc(label) + "</span>" +
+          '<a class="ctfi-ep-value" href="' + esc(e.address) + '" target="_blank" rel="noopener">' +
+          hostPort(e.address) + "</a>" +
+          '<span class="ctfi-ep-actions">' + copy +
+          '<a class="ctfi-icon" href="' + esc(e.address) + '" target="_blank" rel="noopener" title="Open">' +
+          '<i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i><span class="sr-only">Open</span></a>' +
+          "</span></div>";
+      }
+      return '<div class="ctfi-ep"><span class="ctfi-ep-label">' + esc(label) + "</span>" +
+        '<code class="ctfi-ep-value">' + hostPort(e.address) + "</code>" +
+        '<span class="ctfi-ep-actions">' + copy + "</span></div>";
+    }).join("");
+  }
+
   /* ------------------------------------------------------------ panel ---- */
   function Panel(modal, chalId) {
     this.chalId = chalId;
@@ -132,6 +155,7 @@
     if (d.state === "none") return this.renderNone();
     if (d.state === "starting") return this.renderRunning(true);
     if (d.state === "ready") return this.renderRunning(false);
+    if (d.state === "failed") return this.renderFailed();
     this.renderError("Unknown state.");
   };
 
@@ -150,7 +174,7 @@
       '<ul class="ctfi-meta">' +
       '<li><i class="fas fa-users" aria-hidden="true"></i>one per team</li>' +
       '<li><i class="far fa-clock" aria-hidden="true"></i>' + Math.round(ttl / 60) + " min lifetime</li>" +
-      '<li><i class="fas fa-server" aria-hidden="true"></i>web + database</li>' +
+      '<li><i class="fas fa-shield-halved" aria-hidden="true"></i>isolated network</li>' +
       "</ul>" +
       '<button type="button" class="ctfi-btn ctfi-launch" data-act="start">' +
       '<i class="fas fa-power-off" aria-hidden="true"></i><span>Launch instance</span></button>';
@@ -159,22 +183,7 @@
   Panel.prototype.renderRunning = function (starting) {
     var d = this.data;
     this.setState(starting ? "starting" : "ready", starting ? "booting" : "online");
-    var ep =
-      '<div class="ctfi-endpoints">' +
-      '<div class="ctfi-ep"><span class="ctfi-ep-label">web</span>' +
-      '<a class="ctfi-ep-value" href="' + esc(d.web) + '" target="_blank" rel="noopener">' + hostPort(d.web) + "</a>" +
-      '<span class="ctfi-ep-actions">' +
-      '<button type="button" class="ctfi-icon" data-act="copy" data-value="' + esc(d.web) + '" title="Copy">' +
-      '<i class="far fa-copy" aria-hidden="true"></i><span class="sr-only">Copy</span></button>' +
-      '<a class="ctfi-icon" href="' + esc(d.web) + '" target="_blank" rel="noopener" title="Open">' +
-      '<i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i><span class="sr-only">Open</span></a>' +
-      "</span></div>" +
-      '<div class="ctfi-ep"><span class="ctfi-ep-label">db</span>' +
-      '<code class="ctfi-ep-value">' + hostPort(d.db) + "</code>" +
-      '<span class="ctfi-ep-actions">' +
-      '<button type="button" class="ctfi-icon" data-act="copy" data-value="' + esc(d.db) + '" title="Copy">' +
-      '<i class="far fa-copy" aria-hidden="true"></i><span class="sr-only">Copy</span></button>' +
-      "</span></div></div>";
+    var ep = '<div class="ctfi-endpoints">' + endpointRows(d.endpoints || []) + "</div>";
 
     if (starting) {
       this.root.removeAttribute("data-low");
@@ -195,6 +204,17 @@
       '<i class="fas fa-stop" aria-hidden="true"></i><span>Stop</span></button></div>';
     this.startCountdown();
     this.later(this.refresh.bind(this), RESYNC_READY_MS);
+  };
+
+  Panel.prototype.renderFailed = function () {
+    this.setState("error", "crashed");
+    this.root.removeAttribute("data-low");
+    this.body.innerHTML =
+      '<p class="ctfi-msg"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i>' +
+      "<span>A service of your instance stopped. Stop it, then launch a fresh one.</span></p>" +
+      '<div class="ctfi-endpoints">' + endpointRows(this.data.endpoints || []) + "</div>" +
+      '<button type="button" class="ctfi-btn ctfi-stop" data-act="stop">' +
+      '<i class="fas fa-stop" aria-hidden="true"></i><span>Stop</span></button>';
   };
 
   Panel.prototype.startCountdown = function () {

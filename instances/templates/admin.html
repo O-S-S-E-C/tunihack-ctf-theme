@@ -1,0 +1,128 @@
+{% extends "admin/base.html" %}
+
+{% block content %}
+<div class="jumbotron">
+  <div class="container">
+    <h1>Instances</h1>
+    <p class="text-muted mb-0">Per-team containers for any challenge. Enable an instance on a challenge below.</p>
+  </div>
+</div>
+
+<div class="container">
+  {% if message %}
+  <div class="alert alert-success">{{ message }}</div>
+  {% endif %}
+
+  <!-- ---------------------------------------------------- docker host -->
+  <h4 class="mt-2">Instance host</h4>
+  {% if ok %}
+  <div class="alert alert-success">
+    <i class="fas fa-check-circle"></i>
+    Connected to <code>{{ docker_host }}</code> (Docker {{ version }}).
+    <details class="mt-2">
+      <summary>{{ images | length }} image(s) available</summary>
+      <ul class="mb-0 mt-2">
+        {% for image in images %}<li><code>{{ image }}</code></li>{% endfor %}
+      </ul>
+    </details>
+  </div>
+  {% else %}
+  <div class="alert alert-danger">
+    <i class="fas fa-exclamation-triangle"></i>
+    Cannot reach <code>{{ docker_host }}</code>: {{ version }}
+  </div>
+  {% endif %}
+
+  <!-- ---------------------------------------------------- challenges -->
+  <h4 class="mt-4">Challenges</h4>
+  <table class="table table-striped">
+    <thead>
+      <tr><th>Challenge</th><th>Category</th><th>State</th><th>Instance</th><th class="text-right"></th></tr>
+    </thead>
+    <tbody>
+      {% for chal in challenges %}
+      {% set cfg = configs.get(chal.id) %}
+      <tr>
+        <td>{{ chal.name }}</td>
+        <td>{{ chal.category }}</td>
+        <td>{{ chal.state }}</td>
+        <td>
+          {% if not cfg %}<span class="text-muted">none</span>
+          {% elif cfg.enabled %}<span class="badge badge-success">enabled</span>
+          {% else %}<span class="badge badge-secondary">disabled</span>{% endif %}
+        </td>
+        <td class="text-right">
+          <a class="btn btn-sm {{ 'btn-outline-primary' if cfg else 'btn-primary' }}"
+             href="{{ url_for('instances.admin_edit', chal_id=chal.id) }}">
+            {{ 'Edit' if cfg else 'Add instance' }}
+          </a>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="text-muted">No challenges yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <!-- ---------------------------------------------------- running -->
+  <h4 class="mt-4">Running instances <small class="text-muted">({{ running | length }} / {{ conf.max }})</small></h4>
+  <table class="table table-striped">
+    <thead>
+      <tr><th>Challenge</th><th>Team / user</th><th>Services</th><th>Time left</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for r in running %}
+      <tr>
+        <td>{{ r.challenge }}</td>
+        <td>{{ r.account }}</td>
+        <td>{% for s in r.services %}<code>{{ s }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+        <td>{{ r.minutes_left }} min</td>
+        <td class="text-right">
+          <form method="POST" action="{{ url_for('instances.admin_stop', chal_id=r.chal_id, account_id=r.account_id) }}"
+                onsubmit="return confirm('Stop this instance? The team loses its progress.');">
+            <input type="hidden" name="nonce" value="{{ Session.nonce }}">
+            <button class="btn btn-sm btn-outline-danger" type="submit">Stop</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="text-muted">No instance is running.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <!-- ---------------------------------------------------- settings -->
+  <h4 class="mt-4">Settings</h4>
+  <form method="POST" action="{{ url_for('instances.admin_settings') }}" class="mb-5">
+    <input type="hidden" name="nonce" value="{{ Session.nonce }}">
+    <div class="form-row">
+      <div class="form-group col-md-4">
+        <label for="public_host">Public host</label>
+        <input class="form-control" id="public_host" name="public_host" value="{{ conf.host }}">
+        <small class="form-text text-muted">Hostname shown to players. Empty = taken from DOCKER_HOST.</small>
+      </div>
+      <div class="form-group col-md-2">
+        <label for="port_lo">First port</label>
+        <input class="form-control" id="port_lo" name="port_lo" type="number" value="{{ conf.port_lo }}">
+      </div>
+      <div class="form-group col-md-2">
+        <label for="port_hi">Last port</label>
+        <input class="form-control" id="port_hi" name="port_hi" type="number" value="{{ conf.port_hi }}">
+      </div>
+      <div class="form-group col-md-2">
+        <label for="max">Max instances</label>
+        <input class="form-control" id="max" name="max" type="number" value="{{ conf.max }}">
+      </div>
+      <div class="form-group col-md-2">
+        <label for="ttl_minutes">Lifetime (min)</label>
+        <input class="form-control" id="ttl_minutes" name="ttl_minutes" type="number" value="{{ conf.ttl_minutes }}">
+      </div>
+    </div>
+    <small class="form-text text-muted mb-3">
+      The port range must be open in the instance host's firewall (Azure NSG).
+      Max instances is for the whole host: budget its RAM (sum of the services' <code>mem</code>).
+    </small>
+    <button class="btn btn-primary" type="submit">Save settings</button>
+  </form>
+</div>
+{% endblock %}
