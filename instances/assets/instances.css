@@ -1,0 +1,233 @@
+/* ==========================================================================
+   instances plugin: "instance" console in the challenge window.
+   Uses the tunihack theme tokens (--ice, --holo, --line, --f-mono, ...),
+   with fallbacks so it still renders on the default CTFd theme.
+   ========================================================================== */
+
+.ctfi {
+  --ctfi-ice: var(--ice, #5de8ff);
+  --ctfi-holo: var(--holo, #dff7ff);
+  --ctfi-ok: var(--ok-hi, #5dffb4);
+  --ctfi-warn: var(--warn-hi, #ffc15a);
+  --ctfi-bad: var(--bad-hi, #ff6b81);
+  --ctfi-dim: var(--dim, #8a9abd);
+  --ctfi-line: var(--line, rgba(130, 190, 255, 0.16));
+  --ctfi-mono: var(--f-mono, "JetBrains Mono", ui-monospace, monospace);
+  --ctfi-ease: var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+  --ctfi-accent: var(--ctfi-dim);
+
+  position: relative;
+  border-radius: 6px;
+  background: rgba(2, 8, 26, 0.58);
+  box-shadow:
+    inset 0 0 0 1px rgba(93, 232, 255, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 18px 40px -24px rgba(0, 0, 0, 0.7),
+    0 0 44px -22px rgba(93, 232, 255, 0.35);
+  overflow: hidden;
+  animation: ctfi-in 0.45s var(--ctfi-ease) both;
+}
+.ctfi[data-state="starting"] { --ctfi-accent: var(--ctfi-warn); }
+.ctfi[data-state="ready"]    { --ctfi-accent: var(--ctfi-ok); }
+.ctfi[data-state="error"],
+.ctfi[data-state="noteam"]   { --ctfi-accent: var(--ctfi-bad); }
+
+/* ---- title bar (same look as the theme's submit_flag console) ---- */
+.ctfi-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--ctfi-line);
+  font: 500 12px/1 var(--ctfi-mono);
+  color: var(--ctfi-dim);
+}
+.ctfi-bar > i { width: 8px; height: 8px; border-radius: 50%; background: rgba(93, 232, 255, 0.35); }
+.ctfi-bar > i:nth-child(2) { background: rgba(93, 232, 255, 0.2); }
+.ctfi-bar > i:nth-child(3) { background: rgba(93, 232, 255, 0.1); }
+.ctfi-bar > span { margin-left: 6px; }
+
+.ctfi-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ctfi-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--ctfi-accent) 10%, transparent);
+  color: var(--ctfi-accent);
+  font: 700 10.5px/1 var(--ctfi-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.ctfi-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 10px currentColor;
+}
+.ctfi[data-state="ready"] .ctfi-pill::before,
+.ctfi[data-state="starting"] .ctfi-pill::before { animation: ctfi-pulse 1.6s ease-in-out infinite; }
+
+/* ---- body ---- */
+.ctfi-body { display: grid; gap: 14px; padding: 16px; }
+.ctfi-lead { margin: 0; font-size: 14px; line-height: 1.6; color: #c6d6ef; }
+.ctfi-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; font: 500 12px/1.4 var(--ctfi-mono); color: var(--ctfi-dim); }
+.ctfi-meta i { margin-right: 6px; color: var(--ctfi-ice); }
+
+/* ---- buttons ---- */
+.ctfi-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 4px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fff;
+  cursor: pointer;
+  overflow: hidden;
+  transition: box-shadow 0.3s, transform 0.2s var(--ctfi-ease), background 0.3s, color 0.2s, border-color 0.2s;
+}
+.ctfi-btn:disabled { cursor: progress; opacity: 0.7; }
+.ctfi-btn:focus-visible { outline: 2px solid var(--ctfi-ice); outline-offset: 2px; }
+.ctfi-launch {
+  width: 100%;
+  background: linear-gradient(135deg, #2f6bff, #22b8ff);
+  box-shadow: 0 12px 30px -14px rgba(59, 123, 255, 0.9);
+}
+.ctfi-launch::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 35%, rgba(255, 255, 255, 0.3) 50%, transparent 65%);
+  transform: translateX(-120%);
+  transition: transform 0.7s var(--ctfi-ease);
+}
+.ctfi-launch:hover:not(:disabled)::after { transform: translateX(120%); }
+.ctfi-launch:hover:not(:disabled) { box-shadow: 0 16px 38px -12px rgba(93, 232, 255, 0.7); }
+.ctfi-stop {
+  height: 34px;
+  padding: 0 14px;
+  font: 600 12.5px/1 var(--ctfi-mono);
+  color: #ff9aa9;
+  background: rgba(255, 107, 129, 0.08);
+  border: 1px solid rgba(255, 107, 129, 0.4);
+}
+.ctfi-stop:hover:not(:disabled) { background: rgba(255, 107, 129, 0.18); color: #fff; border-color: var(--ctfi-bad); }
+.ctfi-stop[data-confirm="1"] { background: var(--ctfi-bad); color: #1b0610; border-color: var(--ctfi-bad); }
+
+/* ---- endpoints ---- */
+.ctfi-endpoints { display: grid; gap: 8px; }
+.ctfi-ep {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid rgba(93, 232, 255, 0.3);
+  border-radius: 4px;
+  background: rgba(1, 6, 20, 0.62);
+  box-shadow: inset 0 0 24px rgba(93, 232, 255, 0.05);
+}
+.ctfi-ep-label { font: 700 11px/1 var(--ctfi-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ctfi-ok); }
+/* host may shorten with "...", the port never does: it is what differs per team */
+.ctfi .ctfi-ep-value {   /* .ctfi prefix: beats the theme's ".challenge-modal code { display:inline }" */
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  font: 500 13.5px/1.45 var(--ctfi-mono);
+  color: #9be7ff;
+  text-decoration: none;
+}
+.ctfi-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #7fb6d6; }
+.ctfi-port { flex: none; font-weight: 700; color: var(--ctfi-holo); }
+a.ctfi-ep-value:hover .ctfi-host,
+a.ctfi-ep-value:hover .ctfi-port { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+.ctfi-ep-actions { display: flex; gap: 4px; }
+.ctfi-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ctfi-dim);
+  cursor: pointer;
+  text-decoration: none;
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
+}
+.ctfi-icon:hover { color: var(--ctfi-ice); background: rgba(93, 232, 255, 0.1); border-color: rgba(93, 232, 255, 0.3); }
+.ctfi-icon:focus-visible { outline: 2px solid var(--ctfi-ice); outline-offset: 1px; }
+.ctfi-icon[data-copied="1"] { color: var(--ctfi-ok); }
+.ctfi[data-state="starting"] .ctfi-ep { opacity: 0.55; }
+
+/* ---- boot progress (starting) ---- */
+.ctfi-boot { display: grid; gap: 8px; }
+.ctfi-boot-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font: 500 12.5px/1.4 var(--ctfi-mono); color: var(--ctfi-warn); }
+.ctfi-boot-line small { flex: none; white-space: nowrap; color: var(--ctfi-dim); font-size: 11.5px; }
+.ctfi-track { position: relative; height: 4px; border-radius: 999px; background: rgba(93, 232, 255, 0.1); overflow: hidden; }
+.ctfi-track > b {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 35%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--ctfi-warn), transparent);
+  animation: ctfi-scan 1.4s var(--ctfi-ease) infinite;
+}
+
+/* ---- lifetime (ready) ---- */
+.ctfi-foot { display: flex; align-items: center; gap: 14px; }
+.ctfi-life { flex: 1; min-width: 0; display: grid; gap: 7px; }
+.ctfi-life-line { display: flex; justify-content: space-between; font: 500 12px/1 var(--ctfi-mono); color: var(--ctfi-dim); }
+.ctfi-life-line strong { color: var(--ctfi-holo); font-weight: 700; font-variant-numeric: tabular-nums; }
+.ctfi-life .ctfi-track > b {
+  width: var(--ctfi-left, 100%);
+  background: linear-gradient(90deg, #22b8ff, var(--ctfi-ok));
+  animation: none;
+  transition: width 1s linear;
+}
+.ctfi[data-low="1"] .ctfi-life .ctfi-track > b { background: linear-gradient(90deg, var(--ctfi-warn), var(--ctfi-bad)); }
+.ctfi[data-low="1"] .ctfi-life-line strong { color: var(--ctfi-warn); }
+
+/* ---- messages ---- */
+.ctfi-msg {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 11px 14px;
+  font-size: 14px;
+  border-radius: 4px;
+  color: #ff9aa9;
+  border: 1px solid rgba(255, 107, 129, 0.5);
+  background: rgba(255, 107, 129, 0.1);
+}
+.ctfi-msg i { flex: none; }
+
+.ctfi-loading { display: flex; align-items: center; gap: 10px; font: 500 12.5px/1 var(--ctfi-mono); color: var(--ctfi-dim); }
+
+.ctfi .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }
+
+@keyframes ctfi-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes ctfi-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes ctfi-scan { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+
+@media (max-width: 575.98px) {
+  .ctfi-ep { grid-template-columns: 1fr auto; }
+  .ctfi-ep-label { grid-column: 1 / -1; padding-top: 4px; }
+  .ctfi-foot { flex-direction: column; align-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ctfi, .ctfi-pill::before, .ctfi-track > b { animation: none !important; }
+  .ctfi-launch::after { display: none; }
+}
